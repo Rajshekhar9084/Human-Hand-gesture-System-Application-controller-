@@ -1,0 +1,12 @@
+{
+  "camera": 0,
+  "frame_width": 640,
+  "frame_height": 480,
+  "cooldown": 0.75,
+  "swipe_threshold": 0.16,
+  "swipe_seconds": 0.45,
+  "unlock_hold_seconds": 1.5,
+  "lock_after_seconds_without_hand": 8,
+  "skip_seconds": 10,
+  "scroll_amount": 450
+}
