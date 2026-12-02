@@ -1,74 +1,140 @@
 
 import cv2
 import mediapipe as mp
+import tkinter as tk
+from tkinter import messagebox
+import os
+import json
+import base64
+import hashlib
+import hmac
+import secrets
+import time
 
-# Initialize MediaPipe
-mp_hands = mp.solutions.hands
-mp_draw = mp.solutions.drawing_utils
+AUTH_DIR = os.path.join(os.getenv("APPDATA"), "TouchlessController")
+AUTH_FILE = os.path.join(AUTH_DIR, "client_auth.json")
 
-# Set the detection area
+VALID_GESTURES = [
+    "OPEN PALM",
+    "FIST",
+    "THUMB ONLY",
+    "FOUR FINGERS",
+    "ONE FINGER",
+    "TWO FINGERS",
+    "THREE FINGERS",
+]
+
 ROI_X1, ROI_Y1 = 0.20, 0.15
 ROI_X2, ROI_Y2 = 0.80, 0.90
 
+PASSWORD_LENGTH = 6
+PASSWORD_HOLD = 0.8
+RELEASE_TIME = 0.35
+PBKDF2_ITERATIONS = 310000
 
-# Detect finger positions
-def get_fingers(hand_landmarks, handedness):
+mp_hands = mp.solutions.hands
+mp_draw = mp.solutions.drawing_utils
 
+
+def select_application():
+    selected = {"app": None}
+
+    root = tk.Tk()
+    root.title("Touchless Controller")
+    root.geometry("380x300")
+    root.resizable(False, False)
+
+    tk.Label(
+        root,
+        text="AI-Based Touchless Hand Gesture Controller",
+        font=("Arial", 12, "bold"),
+        wraplength=340
+    ).pack(pady=20)
+
+    tk.Label(root, text="Select the application to control:").pack(pady=5)
+
+    app_var = tk.StringVar(value="YouTube")
+    apps = [
+        "YouTube",
+        "Spotify",
+        "PDF Reader",
+        "PowerPoint",
+        "General Application",
+    ]
+
+    for app in apps:
+        tk.Radiobutton(
+            root,
+            text=app,
+            variable=app_var,
+            value=app
+        ).pack(anchor="w", padx=110)
+
+    def confirm():
+        selected["app"] = app_var.get()
+        root.destroy()
+
+    tk.Button(
+        root,
+        text="Continue",
+        command=confirm,
+        width=15
+    ).pack(pady=18)
+
+    root.mainloop()
+    return selected["app"]
+
+
+def get_fingers(hand_landmarks):
     lm = hand_landmarks.landmark
+
     fingers = []
 
-    # Detect thumb
-    if handedness == "Right":
-        fingers.append(lm[4].x < lm[3].x)
+    # Thumb
+    if lm[4].x < lm[3].x:
+        fingers.append(1)
     else:
-        fingers.append(lm[4].x > lm[3].x)
+        fingers.append(0)
 
-    # Detect other four fingers
-    fingers.append(lm[8].y < lm[6].y)
-    fingers.append(lm[12].y < lm[10].y)
-    fingers.append(lm[16].y < lm[14].y)
-    fingers.append(lm[20].y < lm[18].y)
+    # Index, middle, ring and little fingers
+    for tip, pip in [(8, 6), (12, 10), (16, 14), (20, 18)]:
+        fingers.append(1 if lm[tip].y < lm[pip].y else 0)
 
     return fingers
 
 
-# Recognize hand gestures
 def recognize_gesture(fingers):
-
     thumb, index, middle, ring, little = fingers
-    count = sum(fingers)
 
-    if count == 5:
+    if sum(fingers) == 5:
         return "OPEN PALM"
 
-    if count == 0:
+    if sum(fingers) == 0:
         return "FIST"
 
-    if thumb and not index and not middle and not ring and not little:
+    if fingers == [1, 0, 0, 0, 0]:
         return "THUMB ONLY"
 
-    if not thumb and index and middle and ring and little:
+    if fingers == [0, 1, 1, 1, 1]:
         return "FOUR FINGERS"
 
-    if not thumb and index and not middle and not ring and not little:
+    if fingers == [0, 1, 0, 0, 0]:
         return "ONE FINGER"
 
-    if not thumb and index and middle and not ring and not little:
+    if fingers == [0, 1, 1, 0, 0]:
         return "TWO FINGERS"
 
-    if not thumb and index and middle and ring and not little:
+    if fingers == [0, 1, 1, 1, 0]:
         return "THREE FINGERS"
 
     return "UNKNOWN"
 
 
-# Read webcam frame and detect hand
 def read_camera_frame(cap, hands):
+    success, frame = cap.read()
 
-    ret, frame = cap.read()
-
-    if not ret:
-        return None, "NO CAMERA"
+    if not success:
+        return None, None
 
     frame = cv2.flip(frame, 1)
     height, width, _ = frame.shape
@@ -78,114 +144,263 @@ def read_camera_frame(cap, hands):
     x2 = int(width * ROI_X2)
     y2 = int(height * ROI_Y2)
 
-    # Draw detection area
-    cv2.rectangle(
-        frame,
-        (x1, y1),
-        (x2, y2),
-        (0, 255, 0),
-        2
-    )
-
-    # Convert frame to RGB
     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-
-    # Detect hand landmarks
     results = hands.process(rgb)
 
     gesture = "NO HAND"
 
     if results.multi_hand_landmarks:
-
         hand = results.multi_hand_landmarks[0]
 
-        handedness = (
-            results.multi_handedness[0]
-            .classification[0].label
-        )
-
-        # Draw hand landmarks
         mp_draw.draw_landmarks(
             frame,
             hand,
             mp_hands.HAND_CONNECTIONS
         )
 
-        # Find palm center
-        lm = hand.landmark
-        palm_points = [lm[0], lm[5], lm[9], lm[13], lm[17]]
+        fingers = get_fingers(hand)
+        gesture = recognize_gesture(fingers)
 
-        cx = int(
-            sum(point.x for point in palm_points)
-            / len(palm_points) * width
-        )
-
-        cy = int(
-            sum(point.y for point in palm_points)
-            / len(palm_points) * height
-        )
-
-        # Recognize gesture inside detection area
-        if x1 < cx < x2 and y1 < cy < y2:
-            fingers = get_fingers(hand, handedness)
-            gesture = recognize_gesture(fingers)
-        else:
-            gesture = "OUTSIDE ROI"
+    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+    cv2.putText(
+        frame,
+        gesture,
+        (20, 40),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.9,
+        (0, 255, 0),
+        2
+    )
 
     return frame, gesture
 
 
-# Start webcam and hand tracking
+def hash_password(sequence, salt=None):
+    if salt is None:
+        salt = secrets.token_bytes(16)
+
+    password = "|".join(sequence).encode("utf-8")
+
+    hashed = hashlib.pbkdf2_hmac(
+        "sha256",
+        password,
+        salt,
+        PBKDF2_ITERATIONS
+    )
+
+    return salt, hashed
+
+
+def save_password(sequence):
+    os.makedirs(AUTH_DIR, exist_ok=True)
+
+    salt, hashed = hash_password(sequence)
+
+    data = {
+        "salt": base64.b64encode(salt).decode("utf-8"),
+        "hash": base64.b64encode(hashed).decode("utf-8"),
+        "iterations": PBKDF2_ITERATIONS,
+    }
+
+    with open(AUTH_FILE, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=4)
+
+
+def verify_password(sequence):
+    if not os.path.exists(AUTH_FILE):
+        return False
+
+    try:
+        with open(AUTH_FILE, "r", encoding="utf-8") as file:
+            data = json.load(file)
+
+        salt = base64.b64decode(data["salt"])
+        stored_hash = base64.b64decode(data["hash"])
+        iterations = int(data.get("iterations", PBKDF2_ITERATIONS))
+
+        password = "|".join(sequence).encode("utf-8")
+
+        entered_hash = hashlib.pbkdf2_hmac(
+            "sha256",
+            password,
+            salt,
+            iterations
+        )
+
+        return hmac.compare_digest(stored_hash, entered_hash)
+
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def capture_gesture_sequence(cap, hands, title):
+    sequence = []
+    current_gesture = None
+    gesture_start = None
+    release_start = None
+
+    print("\n" + title)
+    print("Hold each detected gesture until it is accepted.")
+    print("Keep your hand inside the green rectangle.")
+    print("Press Q to cancel.")
+
+    while len(sequence) < PASSWORD_LENGTH:
+        frame, gesture = read_camera_frame(cap, hands)
+
+        if frame is None:
+            print("Camera frame could not be read.")
+            return None
+
+        cv2.putText(
+            frame,
+            f"Gesture {len(sequence) + 1}/{PASSWORD_LENGTH}",
+            (20, 80),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.8,
+            (255, 255, 0),
+            2
+        )
+
+        cv2.imshow("Touchless Controller - Authentication", frame)
+
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord("q"):
+            return None
+
+        now = time.time()
+
+        if gesture in VALID_GESTURES:
+            release_start = None
+
+            if gesture == current_gesture:
+                if gesture_start is not None and now - gesture_start >= PASSWORD_HOLD:
+                    sequence.append(gesture)
+                    print(f"Gesture {len(sequence)} accepted.")
+
+                    current_gesture = None
+                    gesture_start = None
+                    release_start = now
+            else:
+                current_gesture = gesture
+                gesture_start = now
+
+        else:
+            current_gesture = None
+            gesture_start = None
+
+            if release_start is None:
+                release_start = now
+            elif now - release_start >= RELEASE_TIME:
+                release_start = now
+
+    return sequence
+
+
+def create_password(cap, hands):
+    first_sequence = capture_gesture_sequence(
+        cap,
+        hands,
+        "Create your six-gesture password."
+    )
+
+    if first_sequence is None:
+        return False
+
+    print("\nConfirm your gesture password.")
+
+    second_sequence = capture_gesture_sequence(
+        cap,
+        hands,
+        "Repeat the same six gestures in the same order."
+    )
+
+    if second_sequence is None:
+        return False
+
+    if first_sequence != second_sequence:
+        print("The two sequences did not match. Restart the application.")
+        return False
+
+    save_password(first_sequence)
+    print("Gesture password created successfully.")
+    return True
+
+
+def authenticate_client(cap, hands):
+    if not os.path.exists(AUTH_FILE):
+        return create_password(cap, hands)
+
+    failures = 0
+
+    while failures < 5:
+        sequence = capture_gesture_sequence(
+            cap,
+            hands,
+            "Enter your six-gesture password."
+        )
+
+        if sequence is None:
+            return False
+
+        if verify_password(sequence):
+            print("Authentication successful.")
+            return True
+
+        failures += 1
+        print("Authentication failed.")
+
+        if failures < 5:
+            delay = min(2 ** failures, 30)
+            print(f"Try again in {delay} seconds.")
+            time.sleep(delay)
+
+    print("Too many failed attempts.")
+    return False
+
+
 def main():
+    selected_app = select_application()
+
+    if selected_app is None:
+        print("No application selected.")
+        return
 
     cap = cv2.VideoCapture(0)
 
     if not cap.isOpened():
-        print("ERROR: Webcam could not be opened.")
+        print("Unable to access the webcam.")
         return
 
-    print("Webcam initialized successfully.")
-    print("Hand tracking started.")
-    print("Press Q to exit.")
+    try:
+        with mp_hands.Hands(
+            max_num_hands=1,
+            min_detection_confidence=0.7,
+            min_tracking_confidence=0.7
+        ) as hands:
 
-    # Initialize hand tracking
-    with mp_hands.Hands(
-        max_num_hands=1,
-        min_detection_confidence=0.7,
-        min_tracking_confidence=0.7
-    ) as hands:
+            authenticated = authenticate_client(cap, hands)
 
-        while cap.isOpened():
+            if not authenticated:
+                print("Access denied.")
+                return
 
-            frame, gesture = read_camera_frame(cap, hands)
+            print(f"\nSelected application: {selected_app}")
+            print("Hand tracking is running. Press Q in the camera window to exit.")
 
-            if frame is None:
-                break
+            while True:
+                frame, gesture = read_camera_frame(cap, hands)
 
-            # Display recognized gesture
-            cv2.putText(
-                frame,
-                f"Gesture: {gesture}",
-                (20, 40),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.7,
-                (0, 255, 0),
-                2
-            )
+                if frame is None:
+                    break
 
-            cv2.imshow(
-                "AI Touchless Application Controller",
-                frame
-            )
+                cv2.imshow("Touchless Controller", frame)
 
-            if cv2.waitKey(1) & 0xFF == ord("q"):
-                break
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
 
-    cap.release()
-    cv2.destroyAllWindows()
-
-    print("Hand tracking stopped.")
-    print("Webcam closed successfully.")
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
